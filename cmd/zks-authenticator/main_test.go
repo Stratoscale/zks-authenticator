@@ -123,3 +123,29 @@ func TestSympDisableIMDSSkipsMetadataOnlyWhenTruthy(t *testing.T) {
 		})
 	}
 }
+
+func TestHelpOfEveryCommandSucceedsAndDoesNotRunIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	dir, err := cache.DefaultDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := cache.New(dir)
+	if err := tokens.Put("k", cache.Entry{Token: "t", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"token", "kubeconfig", "flush", "version"} {
+		var out bytes.Buffer
+		if err := run(context.Background(), []string{command, "-h"}, &out, envWith(t, nil)); err != nil {
+			t.Errorf("%s -h: %v", command, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s -h ran the command: %q", command, out.String())
+		}
+	}
+	if _, ok := tokens.Get("k", 0); !ok {
+		t.Error("flush -h emptied the cache")
+	}
+}
