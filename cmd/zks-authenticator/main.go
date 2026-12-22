@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -130,11 +129,7 @@ func runToken(ctx context.Context, args []string, stdout io.Writer, getenv func(
 func (s *session) clusterToken(ctx context.Context, clusterID string, tokens *cache.Cache, caller int) (*zcompute.Token, error) {
 	key := s.cacheKey(clusterID)
 	if tokens != nil {
-		if e, ok := tokens.Get(key, minTokenValidity); ok && !rerunAfterUnauthorized(e, caller) {
-			e.ServedTo = append(e.ServedTo, caller)
-			if err := tokens.Put(key, *e); err != nil {
-				fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
-			}
+		if e, ok := tokens.Get(key, minTokenValidity); ok && claim(tokens, *e, caller) {
 			return &zcompute.Token{Value: e.Token, ExpiresAt: e.ExpiresAt}, nil
 		}
 	}
@@ -148,18 +143,33 @@ func (s *session) clusterToken(ctx context.Context, clusterID string, tokens *ca
 		return nil, fmt.Errorf("get a token for cluster %s: %w", clusterID, err)
 	}
 	if tokens != nil && !ct.ExpiresAt.IsZero() {
-		if err := tokens.Put(key, cache.Entry{Token: ct.Value, ExpiresAt: ct.ExpiresAt, ServedTo: []int{caller}}); err != nil {
-			fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
-		}
+		e := cache.Entry{Token: ct.Value, ExpiresAt: ct.ExpiresAt}
+		store(tokens, key, e)
+		claim(tokens, e, caller)
 	}
 	return ct, nil
 }
 
-// rerunAfterUnauthorized reports whether the caller already got the cached token: client-go runs
-// the plugin again in the same process only when the API server answered 401 to that token, so
-// handing it back would fail the same way.
-func rerunAfterUnauthorized(e *cache.Entry, caller int) bool {
-	return slices.Contains(e.ServedTo, caller)
+// claim reports whether caller may get the cached token. client-go runs the plugin again in the
+// same process only when the API server answered 401 to that token, so handing it back would
+// fail the same way.
+func claim(tokens *cache.Cache, e cache.Entry, caller int) bool {
+	first, err := tokens.Claim(e, caller)
+	if err != nil {
+		warnCache(err)
+		return true
+	}
+	return first
+}
+
+func store(tokens *cache.Cache, key string, e cache.Entry) {
+	if err := tokens.Put(key, e); err != nil {
+		warnCache(err)
+	}
+}
+
+func warnCache(err error) {
+	fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
 }
 
 func runFlush(args []string) error {
