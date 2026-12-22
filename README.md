@@ -90,8 +90,8 @@ It then signs in with the first of these that is set:
 A token in the environment replaces the profile's username, password and `process`. A username or
 password in the environment replaces the profile's token and `process`.
 
-`SYMP_INSECURE` set to `1`, `true`, `yes` or `on` acts as `--insecure`. `SYMP_DISABLE_IMDS` set to any
-value turns off instance metadata.
+Two switches are on when set to `1`, `true`, `yes` or `on`: `SYMP_INSECURE` acts as `--insecure`, and
+`SYMP_DISABLE_IMDS` turns off instance metadata.
 
 ## Cache
 

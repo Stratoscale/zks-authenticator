@@ -252,7 +252,7 @@ func newSession(ctx context.Context, o *options, getenv func(string) string) (*s
 		return nil, err
 	}
 	var imds authn.InstanceProfile
-	if creds.URL == "" && getenv("SYMP_DISABLE_IMDS") == "" {
+	if creds.URL == "" && !isTruthy(getenv("SYMP_DISABLE_IMDS")) {
 		md := zcompute.NewMetadata()
 		url, err := md.ClusterURL(ctx)
 		if err != nil {

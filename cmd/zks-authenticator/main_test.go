@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -101,5 +102,24 @@ func TestRejectedTokenIsNotServedAgainToAnyOfItsCallers(t *testing.T) {
 		if got.Value != step.want {
 			t.Fatalf("step %d, caller %d: got %s, want %s: %s", i+1, step.caller, got.Value, step.want, step.why)
 		}
+	}
+}
+
+func TestSympDisableIMDSSkipsMetadataOnlyWhenTruthy(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for value, disables := range map[string]bool{
+		"1": true, "true": true, "YES": true, " on ": true,
+		"": false, "0": false, "false": false, "no": false, "off": false,
+	} {
+		t.Run(fmt.Sprintf("%q", value), func(t *testing.T) {
+			_, err := newSession(canceled, &options{clusterID: "c"}, envWith(t, map[string]string{"SYMP_DISABLE_IMDS": value}))
+			if err == nil {
+				t.Fatal("want an error without a zCompute URL")
+			}
+			if disabled := !errors.Is(err, context.Canceled); disabled != disables {
+				t.Fatalf("metadata request skipped: %v, want %v (err: %v)", disabled, disables, err)
+			}
+		})
 	}
 }
