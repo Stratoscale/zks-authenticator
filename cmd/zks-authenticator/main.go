@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,44 +107,52 @@ func runToken(ctx context.Context, args []string, stdout io.Writer, getenv func(
 		return err
 	}
 
-	dir, err := cache.DefaultDir()
-	if err != nil {
-		noCache = true
+	var tokens *cache.Cache
+	if dir, err := cache.DefaultDir(); err == nil && !noCache {
+		tokens = cache.New(dir)
 	}
-	tokens := cache.New(dir)
-	key := s.cacheKey(o.clusterID)
-	caller := os.Getppid()
-	if !noCache {
+	ct, err := s.clusterToken(ctx, o.clusterID, tokens, os.Getppid())
+	if err != nil {
+		return err
+	}
+	return kubeconfig.WriteExecCredential(stdout, ct.Value, ct.ExpiresAt)
+}
+
+// clusterToken returns the token of clusterID for caller, the process that asks for it. A nil
+// tokens turns the cache off.
+func (s *session) clusterToken(ctx context.Context, clusterID string, tokens *cache.Cache, caller int) (*zcompute.Token, error) {
+	key := s.cacheKey(clusterID)
+	if tokens != nil {
 		if e, ok := tokens.Get(key, minTokenValidity); ok && !rerunAfterUnauthorized(e, caller) {
-			e.ServedTo = caller
+			e.ServedTo = append(e.ServedTo, caller)
 			if err := tokens.Put(key, *e); err != nil {
 				fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
 			}
-			return kubeconfig.WriteExecCredential(stdout, e.Token, e.ExpiresAt)
+			return &zcompute.Token{Value: e.Token, ExpiresAt: e.ExpiresAt}, nil
 		}
 	}
 
 	zt, err := s.login(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ct, err := s.client.ClusterToken(ctx, zt.Value, o.clusterID)
+	ct, err := s.client.ClusterToken(ctx, zt.Value, clusterID)
 	if err != nil {
-		return fmt.Errorf("get a token for cluster %s: %w", o.clusterID, err)
+		return nil, fmt.Errorf("get a token for cluster %s: %w", clusterID, err)
 	}
-	if !noCache && !ct.ExpiresAt.IsZero() {
-		if err := tokens.Put(key, cache.Entry{Token: ct.Value, ExpiresAt: ct.ExpiresAt, ServedTo: caller}); err != nil {
+	if tokens != nil && !ct.ExpiresAt.IsZero() {
+		if err := tokens.Put(key, cache.Entry{Token: ct.Value, ExpiresAt: ct.ExpiresAt, ServedTo: []int{caller}}); err != nil {
 			fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
 		}
 	}
-	return kubeconfig.WriteExecCredential(stdout, ct.Value, ct.ExpiresAt)
+	return ct, nil
 }
 
 // rerunAfterUnauthorized reports whether the caller already got the cached token: client-go runs
 // the plugin again in the same process only when the API server answered 401 to that token, so
 // handing it back would fail the same way.
 func rerunAfterUnauthorized(e *cache.Entry, caller int) bool {
-	return e.ServedTo == caller
+	return slices.Contains(e.ServedTo, caller)
 }
 
 func runFlush() error {

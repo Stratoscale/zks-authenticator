@@ -110,6 +110,9 @@ zks-authenticator flush
 After a 401, kubectl runs the plugin again from the same process, and the plugin fetches a new token
 instead of the cached one. After a 403, which is what a policy change causes, kubectl does not.
 
+The plugin recognizes such a retry by its parent process, so a script that runs
+`zks-authenticator token` more than once gets a new token each time after the first.
+
 ## Troubleshooting
 
 To see the plugin's own error, run it without kubectl. This prints a working token on success, so do
