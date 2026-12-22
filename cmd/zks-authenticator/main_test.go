@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Stratoscale/zks-authenticator/internal/cache"
+	"github.com/Stratoscale/zks-authenticator/internal/zcompute"
 )
 
 func TestVersionPrintsBuildVersion(t *testing.T) {
@@ -31,20 +32,40 @@ func TestVersionPrintsBuildVersion(t *testing.T) {
 	}
 }
 
-func fakeZKS(t *testing.T) *httptest.Server {
+type fakeZCompute struct {
+	*httptest.Server
+	logins, issued int
+	revoked        map[string]bool
+}
+
+func startFakeZCompute(t *testing.T) *fakeZCompute {
 	t.Helper()
-	issued := 0
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		issued++
+	f := &fakeZCompute{revoked: map[string]bool{}}
+	expiry := func() time.Time { return time.Now().Add(15 * time.Minute) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v2/identity/auth", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Auth-Token") == "" {
+			f.logins++
+		}
+		w.Header().Set("X-Subject-Token", fmt.Sprintf("session-%d", f.logins))
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": map[string]any{"expires_at": expiry()}})
+	})
+	mux.HandleFunc("GET /api/v2/zks/clusters/{id}/tokens/authentication", func(w http.ResponseWriter, r *http.Request) {
+		if f.revoked[r.Header.Get("X-Auth-Token")] {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		f.issued++
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"token":                fmt.Sprintf("token-%d", issued),
-			"expiration_timestamp": time.Now().Add(15 * time.Minute),
+			"token":                fmt.Sprintf("token-%d", f.issued),
+			"expiration_timestamp": expiry(),
 		})
-	}))
-	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	return srv
+	})
+	f.Server = httptest.NewUnstartedServer(mux)
+	f.Config.ErrorLog = log.New(io.Discard, "", 0)
+	f.StartTLS()
+	t.Cleanup(f.Close)
+	return f
 }
 
 func envWith(t *testing.T, values map[string]string) func(string) string {
@@ -60,7 +81,7 @@ func envWith(t *testing.T, values map[string]string) func(string) string {
 }
 
 func TestSympInsecureSkipsVerificationOnlyWhenTruthy(t *testing.T) {
-	srv := fakeZKS(t)
+	srv := startFakeZCompute(t)
 	for value, skips := range map[string]bool{
 		"1": true, "true": true, "YES": true, " on ": true,
 		"": false, "0": false, "false": false, "no": false, "off": false,
@@ -76,7 +97,7 @@ func TestSympInsecureSkipsVerificationOnlyWhenTruthy(t *testing.T) {
 }
 
 func TestRejectedTokenIsNotServedAgainToAnyOfItsCallers(t *testing.T) {
-	srv := fakeZKS(t)
+	srv := startFakeZCompute(t)
 	s, err := newSession(context.Background(), &options{clusterID: "c", insecure: true},
 		envWith(t, map[string]string{"SYMP_URL": srv.URL}))
 	if err != nil {
@@ -147,5 +168,75 @@ func TestHelpOfEveryCommandSucceedsAndDoesNotRunIt(t *testing.T) {
 	}
 	if _, ok := tokens.Get("k", 0); !ok {
 		t.Error("flush -h emptied the cache")
+	}
+}
+
+func passwordSession(t *testing.T, srv *fakeZCompute) *session {
+	t.Helper()
+	s, err := newSession(context.Background(), &options{clusterID: "c", insecure: true}, envWith(t, map[string]string{
+		"SYMP_URL": srv.URL, "SYMP_TOKEN": "", "SYMP_USERNAME": "u", "SYMP_PASSWORD": "p",
+		"SYMP_DOMAIN": "d", "SYMP_PROJECT": "pr",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func mustClusterToken(t *testing.T, s *session, clusterID string, tokens *cache.Cache) string {
+	t.Helper()
+	tok, err := s.clusterToken(context.Background(), clusterID, tokens, 101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok.Value
+}
+
+func TestZComputeSessionIsReusedAcrossClusterTokens(t *testing.T) {
+	srv := startFakeZCompute(t)
+	s, tokens := passwordSession(t, srv), cache.New(t.TempDir())
+	first, second := mustClusterToken(t, s, "c1", tokens), mustClusterToken(t, s, "c2", tokens)
+	if first == second || srv.logins != 1 {
+		t.Fatalf("tokens %s and %s after %d logins, want two tokens from one login", first, second, srv.logins)
+	}
+}
+
+func TestRevokedZComputeSessionIsReplacedByANewLogin(t *testing.T) {
+	srv := startFakeZCompute(t)
+	s, tokens := passwordSession(t, srv), cache.New(t.TempDir())
+	mustClusterToken(t, s, "c1", tokens)
+	srv.revoked["session-1"] = true
+	mustClusterToken(t, s, "c2", tokens)
+	mustClusterToken(t, s, "c3", tokens)
+	if srv.logins != 2 {
+		t.Fatalf("%d logins, want 2: one at the start and one after the revocation", srv.logins)
+	}
+}
+
+func TestZComputeSessionIsNotReusedWithoutCache(t *testing.T) {
+	srv := startFakeZCompute(t)
+	s := passwordSession(t, srv)
+	mustClusterToken(t, s, "c1", nil)
+	mustClusterToken(t, s, "c2", nil)
+	if srv.logins != 2 {
+		t.Fatalf("%d logins, want 2 with the cache off", srv.logins)
+	}
+}
+
+type fakeInstanceProfile struct{ reads int }
+
+func (f *fakeInstanceProfile) InstanceProfileToken(context.Context) (*zcompute.Token, error) {
+	f.reads++
+	return &zcompute.Token{Value: "vm", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func TestInstanceProfileIsReadForEveryClusterToken(t *testing.T) {
+	srv := startFakeZCompute(t)
+	s, tokens, profile := passwordSession(t, srv), cache.New(t.TempDir()), &fakeInstanceProfile{}
+	s.creds.Username, s.creds.Password, s.imds = "", "", profile
+	mustClusterToken(t, s, "c1", tokens)
+	mustClusterToken(t, s, "c2", tokens)
+	if profile.reads != 2 {
+		t.Fatalf("instance profile read %d times, want 2: a VM's profile can change", profile.reads)
 	}
 }

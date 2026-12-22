@@ -44,7 +44,7 @@ moves. `-o` overwrites an existing file.
 |--------------|------------------------------------------------------------------|
 | `kubeconfig` | Prints a kubeconfig that runs `token`, or writes it with `-o`    |
 | `token`      | Prints an `ExecCredential` with a cluster token; kubectl runs it |
-| `flush`      | Removes every cached cluster token                               |
+| `flush`      | Removes every cached cluster and session token                   |
 | `version`    | Prints the version                                               |
 
 `token` and `kubeconfig` share these flags:
@@ -100,12 +100,19 @@ on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux), readable by the user only. 
 per identity, role, session and cluster. A token is reused while it is valid for at least another
 minute. `token --no-cache` neither reads nor writes the cache.
 
+The zCompute session token is cached there too, so a new cluster token does not need a new login. It
+gives access to the zCompute API as you until it expires, so protect the directory as you protect
+`~/.symp/credentials`. The token of a VM's instance profile, or one whose expiry is not known, is not
+cached.
+
 A cached token carries the access policies from when it was issued, so a policy change takes effect
 when the token expires, after up to 15 minutes. To apply it on the next kubectl command, run:
 
 ```sh
 zks-authenticator flush
 ```
+
+`flush` removes the session tokens as well, so the next command signs in again.
 
 After a 401, kubectl runs the plugin again from the same process, and the plugin fetches a new token
 instead of the cached one. After a 403, which is what a policy change causes, kubectl does not.
