@@ -1,0 +1,33 @@
+name: Bug report
+description: zks-authenticator does not do what it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran and its output. Remove tokens and passwords.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: zks-authenticator version
+      description: Output of `zks-authenticator version`
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and architecture
+      placeholder: macOS arm64, Linux amd64
+  - type: input
+    id: kubectl
+    attributes:
+      label: kubectl version
