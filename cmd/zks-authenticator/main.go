@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -35,7 +36,7 @@ const usage = `zks-authenticator: kubectl credentials for ZKS clusters
 Usage:
   zks-authenticator token      --cluster-id <id> [options]   print an ExecCredential (kubectl runs this)
   zks-authenticator kubeconfig --cluster-id <id> [options]   print a kubeconfig that runs "token"
-  zks-authenticator flush                                    drop every cached cluster token
+  zks-authenticator flush                                    drop every cached token
   zks-authenticator version                                  print the version
 
 Credentials are symp's: flags, then SYMP_* env, then a profile of ~/.symp/credentials
@@ -127,20 +128,15 @@ func runToken(ctx context.Context, args []string, stdout io.Writer, getenv func(
 // clusterToken returns the token of clusterID for caller, the process that asks for it. A nil
 // tokens turns the cache off.
 func (s *session) clusterToken(ctx context.Context, clusterID string, tokens *cache.Cache, caller int) (*zcompute.Token, error) {
-	key := s.cacheKey(clusterID)
+	key := cache.Key(append(s.identity(), clusterID)...)
 	if tokens != nil {
 		if e, ok := tokens.Get(key, minTokenValidity); ok && claim(tokens, *e, caller) {
 			return &zcompute.Token{Value: e.Token, ExpiresAt: e.ExpiresAt}, nil
 		}
 	}
-
-	zt, err := s.login(ctx)
+	ct, err := s.issueClusterToken(ctx, clusterID, tokens)
 	if err != nil {
 		return nil, err
-	}
-	ct, err := s.client.ClusterToken(ctx, zt.Value, clusterID)
-	if err != nil {
-		return nil, fmt.Errorf("get a token for cluster %s: %w", clusterID, err)
 	}
 	if tokens != nil && !ct.ExpiresAt.IsZero() {
 		e := cache.Entry{Token: ct.Value, ExpiresAt: ct.ExpiresAt}
@@ -148,6 +144,42 @@ func (s *session) clusterToken(ctx context.Context, clusterID string, tokens *ca
 		claim(tokens, e, caller)
 	}
 	return ct, nil
+}
+
+// issueClusterToken asks ZKS for a new token of clusterID, with the cached zCompute session if
+// there is one that zCompute still accepts.
+func (s *session) issueClusterToken(ctx context.Context, clusterID string, tokens *cache.Cache) (*zcompute.Token, error) {
+	key := cache.Key(append([]string{"session"}, s.identity()...)...)
+	if tokens != nil {
+		if e, ok := tokens.Get(key, minTokenValidity); ok {
+			ct, err := s.requestClusterToken(ctx, e.Token, clusterID)
+			if !refused(err) {
+				return ct, err
+			}
+		}
+	}
+	zt, err := s.login(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tokens != nil && !zt.ExpiresAt.IsZero() && !s.usesInstanceProfile() {
+		store(tokens, key, cache.Entry{Token: zt.Value, ExpiresAt: zt.ExpiresAt})
+	}
+	return s.requestClusterToken(ctx, zt.Value, clusterID)
+}
+
+func (s *session) requestClusterToken(ctx context.Context, zcomputeToken, clusterID string) (*zcompute.Token, error) {
+	ct, err := s.client.ClusterToken(ctx, zcomputeToken, clusterID)
+	if err != nil {
+		return nil, fmt.Errorf("get a token for cluster %s: %w", clusterID, err)
+	}
+	return ct, nil
+}
+
+func refused(err error) bool {
+	var apiErr *zcompute.APIError
+	return errors.As(err, &apiErr) &&
+		(apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden)
 }
 
 // claim reports whether caller may get the cached token. client-go runs the plugin again in the
@@ -319,8 +351,14 @@ func (s *session) login(ctx context.Context) (*zcompute.Token, error) {
 	return tok, err
 }
 
-// cacheKey names the cluster token of this identity: whoever signs in, as whichever role.
-func (s *session) cacheKey(clusterID string) string {
+func (s *session) usesInstanceProfile() bool {
+	c := s.creds
+	return s.imds != nil && c.Token == "" && c.Username == "" && c.Process == ""
+}
+
+// identity is whoever signs in, as whichever role: the parts of a cache key that tell one
+// identity's tokens from another's.
+func (s *session) identity() []string {
 	c := s.creds
 	who := c.Username
 	switch {
@@ -329,8 +367,8 @@ func (s *session) cacheKey(clusterID string) string {
 		who = "token:" + hex.EncodeToString(sum[:8])
 	case c.Username == "" && c.Process != "":
 		who = "process:" + c.Process
-	case c.Username == "" && s.imds != nil:
+	case s.usesInstanceProfile():
 		who = "metadata"
 	}
-	return cache.Key(c.URL, c.Domain, c.Project, who, c.Role, c.SessionName, clusterID)
+	return []string{c.URL, c.Domain, c.Project, who, c.Role, c.SessionName}
 }
