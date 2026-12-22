@@ -17,8 +17,8 @@ import (
 type Entry struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
-	// ServedTo is the process the token was last handed to.
-	ServedTo int `json:"served_to,omitempty"`
+	// ServedTo are the processes the token was handed to.
+	ServedTo []int `json:"served_to,omitempty"`
 }
 
 // Cache is a directory of entries.

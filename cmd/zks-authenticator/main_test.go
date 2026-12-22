@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Stratoscale/zks-authenticator/internal/cache"
 )
 
 func TestVersionPrintsBuildVersion(t *testing.T) {
@@ -69,5 +71,35 @@ func TestSympInsecureSkipsVerificationOnlyWhenTruthy(t *testing.T) {
 				t.Fatalf("certificate verification skipped: %v, want %v (err: %v)", skipped, skips, err)
 			}
 		})
+	}
+}
+
+func TestRejectedTokenIsNotServedAgainToAnyOfItsCallers(t *testing.T) {
+	srv := fakeZKS(t)
+	s, err := newSession(context.Background(), &options{clusterID: "c", insecure: true},
+		envWith(t, map[string]string{"SYMP_URL": srv.URL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := cache.New(t.TempDir())
+	const kubectlA, kubectlB = 101, 102
+	for i, step := range []struct {
+		caller int
+		want   string
+		why    string
+	}{
+		{kubectlA, "token-1", "the cache is empty"},
+		{kubectlB, "token-1", "another process shares the cached token"},
+		{kubectlA, "token-2", "A asks again, so token-1 was rejected"},
+		{kubectlB, "token-2", "B never got token-2"},
+		{kubectlB, "token-3", "B asks again, so token-2 was rejected"},
+	} {
+		got, err := s.clusterToken(context.Background(), "c", tokens, step.caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Value != step.want {
+			t.Fatalf("step %d, caller %d: got %s, want %s: %s", i+1, step.caller, got.Value, step.want, step.why)
+		}
 	}
 }
