@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Stratoscale/zks-authenticator/internal/authn"
@@ -257,13 +258,23 @@ func newSession(ctx context.Context, o *options, getenv func(string) string) (*s
 		creds.SessionName = authn.DefaultSessionName(creds.Username)
 	}
 	client, err := zcompute.New(creds.URL, zcompute.TLSOptions{
-		Insecure: o.insecure || getenv("SYMP_INSECURE") != "",
+		Insecure: o.insecure || isTruthy(getenv("SYMP_INSECURE")),
 		CAFile:   o.caFile,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &session{creds: creds, client: client, imds: imds}, nil
+}
+
+// isTruthy reads a boolean environment value the way symp does.
+func isTruthy(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *session) login(ctx context.Context) (*zcompute.Token, error) {
