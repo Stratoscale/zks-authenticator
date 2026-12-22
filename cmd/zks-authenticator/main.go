@@ -71,6 +71,14 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
+	err := dispatch(ctx, args, stdout, getenv)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
+}
+
+func dispatch(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return errors.New("no command")
@@ -81,10 +89,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 	case "kubeconfig":
 		return runKubeconfig(ctx, args[1:], stdout, getenv)
 	case "flush":
-		return runFlush()
+		return runFlush(args[1:])
 	case "version":
-		_, err := fmt.Fprintln(stdout, version)
-		return err
+		return runVersion(args[1:], stdout)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -155,12 +162,23 @@ func rerunAfterUnauthorized(e *cache.Entry, caller int) bool {
 	return slices.Contains(e.ServedTo, caller)
 }
 
-func runFlush() error {
+func runFlush(args []string) error {
+	if err := flag.NewFlagSet("flush", flag.ContinueOnError).Parse(args); err != nil {
+		return err
+	}
 	dir, err := cache.DefaultDir()
 	if err != nil {
 		return err
 	}
 	return cache.New(dir).Clear()
+}
+
+func runVersion(args []string, stdout io.Writer) error {
+	if err := flag.NewFlagSet("version", flag.ContinueOnError).Parse(args); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(stdout, version)
+	return err
 }
 
 func runKubeconfig(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
