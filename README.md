@@ -145,6 +145,7 @@ zks-authenticator token --no-cache --profile <profile> --cluster-id <id>
 make build   # bin/zks-authenticator, with the version from git describe
 make test
 make lint    # needs golangci-lint v2
+make vulncheck    # known vulnerabilities, with govulncheck
 ```
 
 ## Community and support
