@@ -26,12 +26,16 @@ import (
 // a token kubectl gets does not expire during its command.
 const minTokenValidity = time.Minute
 
+// version is set at build time with -ldflags "-X main.version=<version>".
+var version = "dev"
+
 const usage = `zks-authenticator: kubectl credentials for ZKS clusters
 
 Usage:
   zks-authenticator token      --cluster-id <id> [options]   print an ExecCredential (kubectl runs this)
   zks-authenticator kubeconfig --cluster-id <id> [options]   print a kubeconfig that runs "token"
   zks-authenticator flush                                    drop every cached cluster token
+  zks-authenticator version                                  print the version
 
 Credentials are symp's: flags, then SYMP_* env, then a profile of ~/.symp/credentials
 (SYMP_CREDENTIALS_FILE), then the VM's instance profile when the URL comes from instance metadata.
@@ -76,6 +80,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 		return runKubeconfig(ctx, args[1:], stdout, getenv)
 	case "flush":
 		return runFlush()
+	case "version":
+		_, err := fmt.Fprintln(stdout, version)
+		return err
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return nil
