@@ -1,6 +1,6 @@
 module github.com/Stratoscale/zks-authenticator
 
-go 1.26.3
+go 1.26.12
 
 require sigs.k8s.io/yaml v1.6.0
 
