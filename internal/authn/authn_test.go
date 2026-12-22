@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Stratoscale/zks-authenticator/internal/credentials"
@@ -74,5 +75,13 @@ func TestDefaultSessionNameIsAcceptedByZKS(t *testing.T) {
 	name := DefaultSessionName("user name/with:odd*chars-and-a-very-long-suffix-that-goes-past-sixty-four-characters")
 	if !regexp.MustCompile(`^[\w+=,.@-]{2,64}$`).MatchString(name) {
 		t.Fatalf("%q is not a valid role session name", name)
+	}
+}
+
+func TestDefaultSessionNameWithoutAnyUserIsSymps(t *testing.T) {
+	t.Setenv("USER", "")
+	t.Setenv("USERNAME", "")
+	if name := DefaultSessionName(""); !strings.HasSuffix(name, "-symp") {
+		t.Fatalf("got %q, want symp's <host>-symp", name)
 	}
 }
