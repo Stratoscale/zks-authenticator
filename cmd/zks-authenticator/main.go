@@ -1,0 +1,281 @@
+// Command zks-authenticator is kubectl's credential plugin for ZKS clusters: it signs in to
+// zCompute with symp's credentials and prints the cluster token ZKS issues to that identity.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"time"
+
+	"github.com/Stratoscale/zks-authenticator/internal/authn"
+	"github.com/Stratoscale/zks-authenticator/internal/cache"
+	"github.com/Stratoscale/zks-authenticator/internal/credentials"
+	"github.com/Stratoscale/zks-authenticator/internal/kubeconfig"
+	"github.com/Stratoscale/zks-authenticator/internal/zcompute"
+)
+
+// minTokenValidity is how long a cached cluster token must still be valid to be handed out, so
+// a token kubectl gets does not expire during its command.
+const minTokenValidity = time.Minute
+
+const usage = `zks-authenticator: kubectl credentials for ZKS clusters
+
+Usage:
+  zks-authenticator token      --cluster-id <id> [options]   print an ExecCredential (kubectl runs this)
+  zks-authenticator kubeconfig --cluster-id <id> [options]   print a kubeconfig that runs "token"
+  zks-authenticator flush                                    drop every cached cluster token
+
+Credentials are symp's: flags, then SYMP_* env, then a profile of ~/.symp/credentials
+(SYMP_CREDENTIALS_FILE), then the VM's instance profile when the URL comes from instance metadata.
+Run "zks-authenticator <command> -h" for the options.
+`
+
+type options struct {
+	creds     credentials.Credentials
+	clusterID string
+	insecure  bool
+	caFile    string
+}
+
+func (o *options) register(fs *flag.FlagSet) {
+	fs.StringVar(&o.clusterID, "cluster-id", "", "ZKS cluster ID (required)")
+	fs.StringVar(&o.creds.Profile, "profile", "", "credentials-file profile (SYMP_PROFILE, default \"default\")")
+	fs.StringVar(&o.creds.URL, "url", "", "zCompute URL (SYMP_URL)")
+	fs.StringVar(&o.creds.Role, "role", "", "role ID to assume (SYMP_ASSUME_ROLE)")
+	fs.StringVar(&o.creds.SessionName, "session-name", "", "assume-role session name (SYMP_SESSION_NAME, default <host>-<user>)")
+	fs.BoolVar(&o.insecure, "insecure", false, "skip verifying the zCompute API certificate")
+	fs.StringVar(&o.caFile, "cacert", "", "CA bundle that verifies the zCompute API certificate")
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "zks-authenticator:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return errors.New("no command")
+	}
+	switch args[0] {
+	case "token":
+		return runToken(ctx, args[1:], stdout, getenv)
+	case "kubeconfig":
+		return runKubeconfig(ctx, args[1:], stdout, getenv)
+	case "flush":
+		return runFlush()
+	case "-h", "--help", "help":
+		fmt.Fprint(stdout, usage)
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func runToken(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
+	var o options
+	var noCache bool
+	fs := flag.NewFlagSet("token", flag.ContinueOnError)
+	o.register(fs)
+	fs.BoolVar(&noCache, "no-cache", false, "neither read nor write the token cache")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	s, err := newSession(ctx, &o, getenv)
+	if err != nil {
+		return err
+	}
+
+	dir, err := cache.DefaultDir()
+	if err != nil {
+		noCache = true
+	}
+	tokens := cache.New(dir)
+	key := s.cacheKey(o.clusterID)
+	caller := os.Getppid()
+	if !noCache {
+		if e, ok := tokens.Get(key, minTokenValidity); ok && !rerunAfterUnauthorized(e, caller) {
+			e.ServedTo = caller
+			if err := tokens.Put(key, *e); err != nil {
+				fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
+			}
+			return kubeconfig.WriteExecCredential(stdout, e.Token, e.ExpiresAt)
+		}
+	}
+
+	zt, err := s.login(ctx)
+	if err != nil {
+		return err
+	}
+	ct, err := s.client.ClusterToken(ctx, zt.Value, o.clusterID)
+	if err != nil {
+		return fmt.Errorf("get a token for cluster %s: %w", o.clusterID, err)
+	}
+	if !noCache && !ct.ExpiresAt.IsZero() {
+		if err := tokens.Put(key, cache.Entry{Token: ct.Value, ExpiresAt: ct.ExpiresAt, ServedTo: caller}); err != nil {
+			fmt.Fprintln(os.Stderr, "zks-authenticator: cache the token:", err)
+		}
+	}
+	return kubeconfig.WriteExecCredential(stdout, ct.Value, ct.ExpiresAt)
+}
+
+// rerunAfterUnauthorized reports whether the caller already got the cached token: client-go runs
+// the plugin again in the same process only when the API server answered 401 to that token, so
+// handing it back would fail the same way.
+func rerunAfterUnauthorized(e *cache.Entry, caller int) bool {
+	return e.ServedTo == caller
+}
+
+func runFlush() error {
+	dir, err := cache.DefaultDir()
+	if err != nil {
+		return err
+	}
+	return cache.New(dir).Clear()
+}
+
+func runKubeconfig(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
+	var o options
+	var server, tlsServerName, name, output string
+	fs := flag.NewFlagSet("kubeconfig", flag.ContinueOnError)
+	o.register(fs)
+	fs.StringVar(&server, "server", "", "API server URL to write instead of the cluster's")
+	fs.StringVar(&tlsServerName, "tls-server-name", "", "name to verify the API server certificate against, with --server")
+	fs.StringVar(&name, "name", "", "cluster, user and context name (default zks-<cluster id>)")
+	fs.StringVar(&output, "o", "", "file to write instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	s, err := newSession(ctx, &o, getenv)
+	if err != nil {
+		return err
+	}
+	zt, err := s.login(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := s.client.Kubeconfig(ctx, zt.Value, o.clusterID)
+	if err != nil {
+		return fmt.Errorf("get the kubeconfig of cluster %s: %w", o.clusterID, err)
+	}
+	cluster, err := kubeconfig.ClusterFrom(raw)
+	if err != nil {
+		return err
+	}
+	if server != "" {
+		cluster.Server = server
+	}
+	cluster.TLSServerName = tlsServerName
+
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return err
+	}
+	if name == "" {
+		name = "zks-" + o.clusterID
+	}
+	out, err := kubeconfig.Build(name, cluster, kubeconfig.Exec{Command: self, Args: o.tokenArgs()})
+	if err != nil {
+		return err
+	}
+	if output == "" {
+		_, err = stdout.Write(out)
+		return err
+	}
+	return os.WriteFile(output, out, 0o600)
+}
+
+// tokenArgs are the token command's arguments that reproduce this identity. Values that come
+// from env or the profile stay there, so kubectl follows a later change to them.
+func (o *options) tokenArgs() []string {
+	args := []string{"token", "--cluster-id", o.clusterID}
+	add := func(flagName, value string) {
+		if value != "" {
+			args = append(args, "--"+flagName, value)
+		}
+	}
+	add("profile", o.creds.Profile)
+	add("url", o.creds.URL)
+	add("role", o.creds.Role)
+	add("session-name", o.creds.SessionName)
+	add("cacert", o.caFile)
+	if o.insecure {
+		args = append(args, "--insecure")
+	}
+	return args
+}
+
+type session struct {
+	creds  *credentials.Credentials
+	client *zcompute.Client
+	imds   authn.InstanceProfile
+}
+
+func newSession(ctx context.Context, o *options, getenv func(string) string) (*session, error) {
+	if o.clusterID == "" {
+		return nil, errors.New("--cluster-id is required")
+	}
+	creds, err := credentials.Resolve(o.creds, getenv)
+	if err != nil {
+		return nil, err
+	}
+	var imds authn.InstanceProfile
+	if creds.URL == "" && getenv("SYMP_DISABLE_IMDS") == "" {
+		md := zcompute.NewMetadata()
+		url, err := md.ClusterURL(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("no zCompute URL: set --url, SYMP_URL or a profile url (%w)", err)
+		}
+		creds.URL, imds = url, md
+	}
+	if creds.URL == "" {
+		return nil, errors.New("no zCompute URL: set --url, SYMP_URL or a profile url")
+	}
+	if creds.Role != "" && creds.SessionName == "" {
+		creds.SessionName = authn.DefaultSessionName(creds.Username)
+	}
+	client, err := zcompute.New(creds.URL, zcompute.TLSOptions{
+		Insecure: o.insecure || getenv("SYMP_INSECURE") != "",
+		CAFile:   o.caFile,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &session{creds: creds, client: client, imds: imds}, nil
+}
+
+func (s *session) login(ctx context.Context) (*zcompute.Token, error) {
+	tok, _, err := authn.Login(ctx, s.creds, s.client, s.imds)
+	return tok, err
+}
+
+// cacheKey names the cluster token of this identity: whoever signs in, as whichever role.
+func (s *session) cacheKey(clusterID string) string {
+	c := s.creds
+	who := c.Username
+	switch {
+	case c.Token != "":
+		sum := sha256.Sum256([]byte(c.Token))
+		who = "token:" + hex.EncodeToString(sum[:8])
+	case c.Username == "" && c.Process != "":
+		who = "process:" + c.Process
+	case c.Username == "" && s.imds != nil:
+		who = "metadata"
+	}
+	return cache.Key(c.URL, c.Domain, c.Project, who, c.Role, c.SessionName, clusterID)
+}
