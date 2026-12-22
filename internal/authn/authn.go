@@ -128,7 +128,7 @@ func DefaultSessionName(username string) string {
 	host, _ := os.Hostname()
 	user := username
 	if user == "" {
-		user = firstNonEmpty(os.Getenv("USER"), os.Getenv("USERNAME"), "zks")
+		user = firstNonEmpty(os.Getenv("USER"), os.Getenv("USERNAME"), "symp")
 	}
 	name := sessionNameDisallowed.ReplaceAllString(host+"-"+user, "_")
 	if len(name) > 64 {
