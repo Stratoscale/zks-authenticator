@@ -17,6 +17,12 @@ vulnerabilities as described in [SECURITY.md](SECURITY.md), never in a public is
 5. Open the PR against `main` and fill in the template. A maintainer listed in
    [.github/CODEOWNERS](.github/CODEOWNERS) reviews it.
 
+## Releases
+
+A maintainer pushes a version tag from `main`, such as `v0.1.0`, and
+[.github/workflows/release.yml](.github/workflows/release.yml) publishes the release. A tag such as
+`v0.1.0-rc.1` publishes a prerelease.
+
 ## Code of conduct
 
 This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
