@@ -16,6 +16,27 @@ hands it to kubectl. The cluster grants what the caller's access entry allows.
 
 ## Install
 
+### From a release
+
+[Releases](https://github.com/Stratoscale/zks-authenticator/releases) have binaries for macOS, Linux
+and Windows, on amd64 and arm64. With the [GitHub CLI](https://cli.github.com), on an Apple silicon
+Mac:
+
+```sh
+gh release download -R Stratoscale/zks-authenticator -p '*_darwin_arm64.tar.gz' -p checksums.txt
+shasum -a 256 --ignore-missing -c checksums.txt
+tar xzf zks-authenticator_*_darwin_arm64.tar.gz zks-authenticator
+sudo install zks-authenticator /usr/local/bin/
+```
+
+On Linux, use `linux` in place of `darwin` and `sha256sum` in place of `shasum -a 256`. On Windows,
+extract `zks-authenticator.exe` from the `.zip` into a directory on your `PATH`.
+
+The binaries are not signed. macOS blocks one that a browser downloaded; to allow it, run
+`xattr -d com.apple.quarantine zks-authenticator`.
+
+### From source
+
 With the Go version in [go.mod](go.mod) or later:
 
 ```sh
@@ -147,6 +168,7 @@ make build   # bin/zks-authenticator, with the version from git describe
 make test
 make lint    # needs golangci-lint v2
 make vulncheck    # known vulnerabilities, with govulncheck
+make snapshot    # release archives in dist/, needs goreleaser v2
 ```
 
 ## Community and support
