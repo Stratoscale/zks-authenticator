@@ -2,6 +2,7 @@ package cache
 
 import (
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,9 @@ func TestGetHonoursMinValidity(t *testing.T) {
 }
 
 func TestPutIsUserOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix file modes: the ACL of %LocalAppData% keeps the cache private")
+	}
 	dir := t.TempDir() + "/c"
 	c := New(dir)
 	if err := c.Put("k", Entry{Token: "t", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {

@@ -149,6 +149,7 @@ func TestHelpOfEveryCommandSucceedsAndDoesNotRunIt(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("LocalAppData", filepath.Join(home, "cache"))
 	dir, err := cache.DefaultDir()
 	if err != nil {
 		t.Fatal(err)
