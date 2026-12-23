@@ -96,8 +96,9 @@ Two switches are on when set to `1`, `true`, `yes` or `on`: `SYMP_INSECURE` acts
 ## Cache
 
 Cluster tokens are cached in `zks-authenticator` under the user cache directory (`~/Library/Caches`
-on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux), readable by the user only. There is one file
-per identity, role, session and cluster. A token is reused while it is valid for at least another
+on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LocalAppData%` on Windows). The files are
+readable by the user only; on Windows that comes from the permissions of `%LocalAppData%`, which also
+let administrators in. There is one file per identity, role, session and cluster. A token is reused while it is valid for at least another
 minute. `token --no-cache` neither reads nor writes the cache.
 
 The zCompute session token is cached there too, so a new cluster token does not need a new login. It
